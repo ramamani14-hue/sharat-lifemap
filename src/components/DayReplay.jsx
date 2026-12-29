@@ -1,293 +1,51 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
+import {useEffect,useRef} from 'react'
+import {currentEvent,dayKey,stepDay} from './dayReplayModel'
 import './DayReplay.css'
-
-function DayReplay({ 
-  metadata, 
-  onTimeRangeChange,
-  isActive,
-  setIsActive,
-  selectedDayVisits,
-  onFlyTo
-}) {
-  const [progress, setProgress] = useState(0)
-  const [isPaused, setIsPaused] = useState(false)
-  const timelineRef = useRef(null)
-  const activeItemRef = useRef(null)
-
-  const minTime = metadata?.minTimestamp || 0
-  const maxTime = metadata?.maxTimestamp || Date.now() / 1000
-  
-  // Day replay date for display
-  const replayDate = useMemo(() => {
-    if (selectedDayVisits && selectedDayVisits.length > 0) {
-      return new Date(selectedDayVisits[0].timestamp * 1000)
-    }
-    return null
-  }, [selectedDayVisits])
-  
-  // Get day time bounds
-  const dayBounds = useMemo(() => {
-    if (!selectedDayVisits || selectedDayVisits.length === 0) return null
-    
-    const dayStart = selectedDayVisits[0].timestamp
-    const dayEnd = selectedDayVisits[selectedDayVisits.length - 1].timestamp
-    
-    return { start: dayStart, end: dayEnd, duration: dayEnd - dayStart }
-  }, [selectedDayVisits])
-
-  // Helper to calculate distance in km
-  const haversineDistance = (coord1, coord2) => {
-    const R = 6371
-    const dLat = (coord2[1] - coord1[1]) * Math.PI / 180
-    const dLon = (coord2[0] - coord1[0]) * Math.PI / 180
-    const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
-              Math.cos(coord1[1] * Math.PI / 180) * Math.cos(coord2[1] * Math.PI / 180) *
-              Math.sin(dLon/2) * Math.sin(dLon/2)
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a))
-    return R * c
-  }
-
-  // Build timeline: visits interleaved with travel
-  const timeline = useMemo(() => {
-    if (!selectedDayVisits || selectedDayVisits.length === 0) return []
-    
-    const items = []
-    const sorted = [...selectedDayVisits].sort((a, b) => a.timestamp - b.timestamp)
-    
-    for (let i = 0; i < sorted.length; i++) {
-      const visit = sorted[i]
-      
-      // Add visit
-      items.push({
-        type: 'visit',
-        timestamp: visit.timestamp,
-        endTimestamp: sorted[i + 1]?.timestamp || visit.timestamp + 1800, // 30 min default
-        name: visit.placeName || visit.address?.split(',')[0] || visit.semanticType || 'Location',
-        coordinates: visit.coordinates
-      })
-      
-      // Add travel to next visit (if not last)
-      if (i < sorted.length - 1) {
-        const nextVisit = sorted[i + 1]
-        const distance = haversineDistance(visit.coordinates, nextVisit.coordinates)
-        const travelDuration = nextVisit.timestamp - visit.timestamp
-        
-        // Only add travel if there's meaningful movement (>100m)
-        if (distance > 0.1) {
-          items.push({
-            type: 'travel',
-            timestamp: visit.timestamp,
-            endTimestamp: nextVisit.timestamp,
-            duration: travelDuration,
-            distance: distance,
-            fromCoords: visit.coordinates,
-            toCoords: nextVisit.coordinates
-          })
-        }
-      }
-    }
-    
-    return items
-  }, [selectedDayVisits])
-
-  // Find current timeline item based on progress
-  const currentItemIndex = useMemo(() => {
-    if (!dayBounds || timeline.length === 0) return 0
-    
-    const currentTimestamp = dayBounds.start + (dayBounds.duration * progress)
-    
-    for (let i = timeline.length - 1; i >= 0; i--) {
-      if (timeline[i].timestamp <= currentTimestamp) {
-        return i
-      }
-    }
-    return 0
-  }, [timeline, dayBounds, progress])
-
-  // Auto-scroll to current item
-  useEffect(() => {
-    if (activeItemRef.current && timelineRef.current) {
-      activeItemRef.current.scrollIntoView({
-        behavior: 'smooth',
-        block: 'center'
-      })
-    }
-  }, [currentItemIndex])
-
-  // Set time range to the selected day and fly to fit
-  useEffect(() => {
-    if (isActive && dayBounds && selectedDayVisits.length > 0) {
-      const startProgress = Math.max(0, (dayBounds.start - minTime - 3600) / (maxTime - minTime))
-      const endProgress = Math.min(1, (dayBounds.end - minTime + 3600) / (maxTime - minTime))
-      onTimeRangeChange([startProgress, endProgress])
-      
-      let sumLng = 0, sumLat = 0
-      for (const v of selectedDayVisits) {
-        sumLng += v.coordinates[0]
-        sumLat += v.coordinates[1]
-      }
-      const centerLng = sumLng / selectedDayVisits.length
-      const centerLat = sumLat / selectedDayVisits.length
-      
-      onFlyTo({
-        longitude: centerLng,
-        latitude: centerLat,
-        zoom: 13
-      })
-      
-      setProgress(0)
-      setIsPaused(false)
-    }
-  }, [isActive, dayBounds, selectedDayVisits, minTime, maxTime, onTimeRangeChange, onFlyTo])
-
-  // Animate progress through the day (loops continuously)
-  useEffect(() => {
-    if (!isActive || isPaused || !dayBounds) return
-    
-    const duration = 15000 // 15 seconds for full day (synced with path animation)
-    const startTime = Date.now() - (progress * duration)
-    
-    let animationId
-    
-    const animate = () => {
-      const elapsed = Date.now() - startTime
-      // Loop the progress using modulo
-      const newProgress = (elapsed % duration) / duration
-      
-      setProgress(newProgress)
-      animationId = requestAnimationFrame(animate)
-    }
-    
-    animationId = requestAnimationFrame(animate)
-    
-    return () => {
-      if (animationId) cancelAnimationFrame(animationId)
-    }
-  }, [isActive, isPaused, dayBounds])
-
-  // Reset when deactivated
-  useEffect(() => {
-    if (!isActive) {
-      setProgress(0)
-      setIsPaused(false)
-    }
-  }, [isActive])
-
-  if (!isActive || !selectedDayVisits || selectedDayVisits.length === 0) {
-    return null
-  }
-
-  // Format time
-  const formatTime = (timestamp) => {
-    return new Date(timestamp * 1000).toLocaleTimeString('en-US', {
-      hour: 'numeric',
-      minute: '2-digit',
-      hour12: true
-    })
-  }
-
-  // Format duration
-  const formatDuration = (seconds) => {
-    if (seconds < 60) return '<1 min'
-    if (seconds < 3600) return `${Math.round(seconds / 60)} min`
-    const hours = Math.floor(seconds / 3600)
-    const mins = Math.round((seconds % 3600) / 60)
-    return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
-  }
-
-  // Format distance
-  const formatDistance = (km) => {
-    if (km < 1) return `${Math.round(km * 1000)}m`
-    return `${km.toFixed(1)}km`
-  }
-
-  return (
-    <div className="day-replay-panel">
-      <div className="replay-header">
-        <div className="header-left">
-          <span className="replay-icon">📅</span>
-          <span>Day Replay</span>
-        </div>
-        <button 
-          className="close-btn"
-          onClick={() => setIsActive(false)}
-        >
-          ✕
-        </button>
-      </div>
-      
-      <div className="replay-date">
-        {replayDate?.toLocaleDateString('en-US', {
-          weekday: 'long',
-          month: 'long',
-          day: 'numeric',
-          year: 'numeric'
-        })}
-      </div>
-      
-      <div className="timeline-container" ref={timelineRef}>
-        {timeline.map((item, index) => (
-          <div 
-            key={index}
-            ref={index === currentItemIndex ? activeItemRef : null}
-            className={`timeline-item ${item.type} ${index === currentItemIndex ? 'active' : ''} ${index < currentItemIndex ? 'past' : ''}`}
-          >
-            {item.type === 'visit' ? (
-              <>
-                <div className="item-time">{formatTime(item.timestamp)}</div>
-                <div className="item-marker">
-                  <div className="marker-dot"></div>
-                </div>
-                <div className="item-content">
-                  <div className="place-name">{item.name}</div>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="item-time"></div>
-                <div className="item-marker">
-                  <div className="marker-line"></div>
-                </div>
-                <div className="item-content travel-content">
-                  <span className="travel-icon">→</span>
-                  <span className="travel-info">
-                    {formatDuration(item.duration)} · {formatDistance(item.distance)}
-                  </span>
-                </div>
-              </>
-            )}
-          </div>
-        ))}
-      </div>
-
-      <div className="progress-section">
-        <div className="progress-bar">
-          <div 
-            className="progress-fill" 
-            style={{ width: `${progress * 100}%` }}
-          ></div>
-        </div>
-      </div>
-
-      <div className="replay-controls">
-        <button 
-          className={`control-btn ${!isPaused ? 'active' : ''}`}
-          onClick={() => setIsPaused(!isPaused)}
-        >
-          {isPaused ? '▶' : '⏸'}
-        </button>
-        <button 
-          className="control-btn"
-          onClick={() => {
-            setProgress(0)
-            setIsPaused(false)
-          }}
-        >
-          ↺
-        </button>
-      </div>
-    </div>
-  )
+const clock=t=>new Date(t*1000).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'UTC',hourCycle:'h23'})
+const km=n=>n<1?Math.round(n*1000)+' m':n.toLocaleString('en-US',{maximumFractionDigits:1})+' km'
+const duration=n=>{const v=Math.round(n);return v>=60?Math.floor(v/60)+'h '+v%60+'m':v+' min'}
+export default function DayReplay({model,date,metadata,progress,playing,speed,onDateChange,onExit,onSeek,onTogglePlay,onSpeed,onReset,onFit,onFlyTo}){
+ const selected=currentEvent(model,progress),activeRef=useRef(null)
+ useEffect(()=>{activeRef.current?.scrollIntoView({block:'nearest',behavior:'auto'})},[selected?.id])
+ if(!model)return null
+ const min=metadata?.minTimestamp?dayKey(metadata.minTimestamp):undefined,max=metadata?.maxTimestamp?dayKey(metadata.maxTimestamp):undefined,prev=stepDay(date,-1),next=stepDay(date,1)
+ const now=model.start+Math.min(86399,progress*86400),hasData=model.events.length>0
+ const title=new Date(model.start*1000).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric',timeZone:'UTC'})
+ const lane=events=>events.map(e=><span key={e.id} style={{left:(e.timestamp-model.start)/864+'%',width:Math.max(.25,(e.end-e.timestamp)/864)+'%'}}/>)
+ return <div className="daily-overlay">
+  <header className="daily-heading">
+   <button className="atlas-button" onClick={onExit}>← Lifetime atlas</button>
+   <span className="daily-kicker">AN ODYSSEY / DAILY REPLAY</span>
+   <h1>A day in the life</h1><p>{title} · UTC</p>
+   <button className="atlas-button" onClick={onFit}>Fit day's map</button>
+  </header>
+  <aside className="daily-panel" aria-label="Daily itinerary">
+   <div className="daily-date-nav">
+    <button aria-label="Previous day" disabled={!!min&&prev<min} onClick={()=>onDateChange(prev)}>‹</button>
+    <input type="date" aria-label="Replay date (UTC)" min={min} max={max} value={date} onChange={e=>{const key=e.target.value;if(key&&(!min||key>=min)&&(!max||key<=max))onDateChange(key)}}/>
+    <button aria-label="Next day" disabled={!!max&&next>max} onClick={()=>onDateChange(next)}>›</button>
+   </div>
+   <div className="daily-metrics">
+    <div><strong>{model.visits.length}</strong><span>Visits</span></div><div><strong>{model.routes.length}</strong><span>Recorded routes</span></div>
+    <div><strong>{duration(model.visitMinutes)}</strong><span>Recorded visit time*</span></div><div><strong>{km(model.visitKm)}</strong><span>Visit-to-visit estimate*</span></div>
+   </div>
+   <div className="daily-section"><span>ITINERARY</span><span>{model.events.length} records</span></div>
+   <div className="daily-events">
+    {!hasData&&<p className="daily-empty">No recorded data for this date. Choose another day.</p>}
+    {model.events.map(e=><button key={e.id} ref={e.id===selected?.id?activeRef:null} aria-current={e.id===selected?.id?'true':undefined} className={'daily-event '+e.type+(e.id===selected?.id?' current':'')+(e.timestamp<=now?' elapsed':'')} onClick={()=>{onSeek((e.timestamp-model.start)/86400);onFlyTo({longitude:e.coordinates[0],latitude:e.coordinates[1],zoom:14,pitch:0,bearing:0})}}>
+     <time>{clock(e.timestamp)}</time><i aria-hidden="true"/><span><strong>{e.name}</strong><small>{e.type==='visit'?(e.minutes===null?'Duration unavailable':duration(e.minutes)+' recorded'):duration((e.end-e.timestamp)/60)+' · '+km(e.km)+' along recorded points'}</small></span>
+    </button>)}
+   </div>
+   <p className="daily-footnote">*Visit time merges overlaps within the day. Distance is a straight-line sum, not actual distance traveled.</p>
+  </aside>
+  <section className="daily-dock" aria-label="24-hour playback">
+   <div className="daily-dock-top"><div><span className="daily-kicker">REPLAY TIME · UTC</span><div className="daily-clock">{clock(now)}</div></div>
+    <div className="daily-current"><span>{selected?.type==='trip'?'RECORDED MOVEMENT':selected?'RECORDED VISIT':'NO ACTIVE RECORD'}</span><strong>{selected?.name||'Between recorded events'}</strong></div>
+    <div className="daily-play"><button className="atlas-button primary" disabled={!hasData} onClick={onTogglePlay}>{playing?'Pause':'Play'}</button><button className="atlas-button" aria-label="Restart replay" onClick={onReset}>↺</button><select aria-label="Playback speed" value={speed} onChange={e=>onSpeed(Number(e.target.value))}><option value=".5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></div>
+   </div>
+   <div className="daily-lanes"><span>Visits</span><div className="daily-lane visits">{lane(model.stops)}</div><span>Routes</span><div className="daily-lane routes">{lane(model.routes)}</div></div>
+   <input className="daily-scrub" type="range" min="0" max="1" step=".0001" aria-label="Replay time" aria-valuetext={clock(now)+' UTC'} value={progress} onChange={e=>onSeek(Number(e.target.value))}/>
+   <div className="daily-ticks"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+  </section>
+ </div>
 }
-
-export default DayReplay

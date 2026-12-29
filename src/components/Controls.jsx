@@ -67,8 +67,9 @@ function Controls({
             min="0"
             max="1"
             step="0.001"
+            aria-label="Start of time window"
             value={timeRange[0]}
-            onChange={(e) => setTimeRange([parseFloat(e.target.value), timeRange[1]])}
+            onChange={(e) => setTimeRange([Math.min(parseFloat(e.target.value),timeRange[1]),timeRange[1]])}
           />
           <input
             type="range"
@@ -76,10 +77,12 @@ function Controls({
             min="0"
             max="1"
             step="0.001"
+            aria-label="End of time window"
             value={timeRange[1]}
-            onChange={(e) => setTimeRange([timeRange[0], parseFloat(e.target.value)])}
+            onChange={(e) => setTimeRange([timeRange[0],Math.max(timeRange[0],parseFloat(e.target.value))])}
           />
         </div>
+        <div className="atlas-legend"><span>Earlier</span><span>Later</span></div>
       </div>
 
       {/* Layers */}

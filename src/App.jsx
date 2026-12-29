@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
-import FlowMap from './components/FlowMap'
+import FlowMap, { getWorldViewState } from './components/FlowMap'
 import Controls from './components/Controls'
 import Stats from './components/Stats'
 import LifeChapters from './components/LifeChapters'
@@ -8,7 +8,9 @@ import DayReplay from './components/DayReplay'
 import TimeDisplay from './components/TimeDisplay'
 import CountryStats from './components/CountryStats'
 import ChatBot from './components/ChatBot'
+import { dayKey, buildDay, dayCamera } from './components/dayReplayModel'
 import './App.css'
+import './Atlas.css'
 
 function App() {
   const [data, setData] = useState({ visits: [], trips: [], arcs: [], metadata: null })
@@ -23,7 +25,31 @@ function App() {
   const [animating, setAnimatingState] = useState(false)
   const [flyToLocation, setFlyToLocation] = useState(null)
   const [dayReplayActive, setDayReplayActive] = useState(false)
-  const [selectedDayVisits, setSelectedDayVisits] = useState(null)
+  const [dayDate,setDayDate] = useState('')
+  const [dayProgress,setDayProgress] = useState(0)
+  const [dayPlaying,setDayPlaying] = useState(false)
+  const [daySpeed,setDaySpeed] = useState(1)
+  const [insightsOpen,setInsightsOpen] = useState(false)
+  const dayRef = useRef(0)
+  const dayModel = useMemo(()=>dayDate?buildDay(dayDate,data.visits,data.trips):null,[dayDate,data.visits,data.trips])
+  const seekDay = value => { dayRef.current=Math.max(0,Math.min(1,value));setDayProgress(dayRef.current) }
+  const openDay = key => { stopAnimation();setDayPlaying(false);seekDay(0);setDayDate(key);setDayReplayActive(true) }
+  const closeDay = () => { setDayPlaying(false);setDayReplayActive(false);setFlyToLocation(getWorldViewState()) }
+  useEffect(()=>{if(dayReplayActive&&dayModel)setFlyToLocation(dayCamera(dayModel)||getWorldViewState())},[dayReplayActive,dayModel])
+  useEffect(()=>{
+    if(!dayReplayActive||!dayPlaying||!dayModel?.events.length)return
+    let frame,prev=null
+    const tick=now=>{
+      if(prev!==null){
+        dayRef.current=Math.min(1,dayRef.current+Math.min(now-prev,250)*daySpeed/30000)
+        setDayProgress(dayRef.current)
+        if(dayRef.current>=1){setDayPlaying(false);return}
+      }
+      prev=now;frame=requestAnimationFrame(tick)
+    }
+    frame=requestAnimationFrame(tick)
+    return ()=>cancelAnimationFrame(frame)
+  },[dayReplayActive,dayPlaying,daySpeed,dayModel])
   
   // Animation state refs
   const animationStartRange = useRef(null)
@@ -188,15 +214,15 @@ function App() {
             <div className="orb-ring"></div>
             <div className="orb-ring"></div>
           </div>
-          <h1>INITIALIZING</h1>
-          <p>Mapping your journey through spacetime...</p>
+          <h1>An Odyssey</h1>
+          <p>Loading the atlas…</p>
         </div>
       </div>
     )
   }
 
   return (
-    <div className="app">
+    <div className={dayReplayActive ? "app day-mode" : "app"}>
       <FlowMap 
         data={data} 
         timeRange={timeRange}
@@ -206,17 +232,58 @@ function App() {
         flyToLocation={flyToLocation}
         setFlyToLocation={setFlyToLocation}
         dayReplayActive={dayReplayActive}
-        selectedDayVisits={selectedDayVisits}
+        dayModel={dayModel}
+        dayProgress={dayProgress}
       />
       
-      <div className="ui-overlay">
+      {!dayReplayActive && <div className="ui-overlay">
         {/* Top Left - Header & Controls */}
         <div className="ui-top-left">
           <header className="header">
             <div className="header-badge">SHARAT</div>
             <h1>An Odyssey</h1>
+            <p className="atlas-subtitle">A life in motion</p>
           </header>
           
+          <div className="atlas-actions">
+            <button className="atlas-button" onClick={()=>setFlyToLocation(getWorldViewState())}>World view</button>
+            <button className="atlas-button primary" disabled={!data.metadata?.maxTimestamp} onClick={()=>openDay(dayKey(data.metadata.maxTimestamp))}>Day in the life</button>
+          </div>
+          <Stats 
+            data={data}
+            timeRange={timeRange}
+          />
+        </div>
+
+        {/* Top Right - Search & Chapters & Countries */}
+        <div className="ui-top-right">
+          <DateSearch 
+            visits={data.visits}
+            onLocationFound={setFlyToLocation}
+            onDayReplay={(_,date)=>openDay(date)}
+          />
+          
+          <button className="atlas-button" aria-expanded={insightsOpen} aria-controls="atlas-insights" onClick={()=>setInsightsOpen(v=>!v)}>{insightsOpen?'Hide chapters & countries':'Chapters & countries'}</button>
+          <div id="atlas-insights" className="atlas-insights" hidden={!insightsOpen}>
+          <LifeChapters 
+            visits={data.visits}
+            metadata={data.metadata}
+            onChapterClick={handleChapterClick}
+          />
+          
+          <CountryStats 
+            data={data}
+            timeRange={timeRange}
+          />
+          </div>
+        </div>
+
+        {/* Unified time dock */}
+        <div className="ui-bottom-center">
+          <TimeDisplay 
+            timeRange={timeRange}
+            metadata={data.metadata}
+          />
           <Controls 
             metadata={data.metadata}
             timeRange={timeRange}
@@ -231,63 +298,17 @@ function App() {
           />
         </div>
 
-        {/* Top Right - Search & Chapters & Countries */}
-        <div className="ui-top-right">
-          <DateSearch 
-            visits={data.visits}
-            onLocationFound={setFlyToLocation}
-            onDayReplay={(dayVisits) => {
-              setSelectedDayVisits(dayVisits)
-              setDayReplayActive(true)
-              // Camera pan to path start is handled by FlowMap
-            }}
-          />
-          
-          <LifeChapters 
-            visits={data.visits}
-            metadata={data.metadata}
-            onChapterClick={handleChapterClick}
-          />
-          
-          <CountryStats 
-            data={data}
-            timeRange={timeRange}
-          />
-        </div>
-
-        {/* Bottom Left - Day Replay */}
-        <div className="ui-bottom-left">
-          <DayReplay
-            metadata={data.metadata}
-            onTimeRangeChange={setTimeRange}
-            isActive={dayReplayActive}
-            setIsActive={(active) => {
-              setDayReplayActive(active)
-              if (!active) setSelectedDayVisits(null)
-            }}
-            selectedDayVisits={selectedDayVisits}
-            onFlyTo={setFlyToLocation}
-          />
-        </div>
-
-        {/* Bottom Center - Time Display */}
-        <div className="ui-bottom-center">
-          <TimeDisplay 
-            timeRange={timeRange}
-            metadata={data.metadata}
-          />
-        </div>
-
-        {/* Bottom Right - Stats */}
-        <div className="ui-bottom-right">
-          <Stats 
-            data={data}
-            timeRange={timeRange}
-          />
-        </div>
-      </div>
-      
-      {/* Decorative grid overlay */}
+      </div>}
+      {dayReplayActive && <DayReplay
+        model={dayModel} date={dayDate} metadata={data.metadata}
+        progress={dayProgress} playing={dayPlaying} speed={daySpeed}
+        onDateChange={openDay} onExit={closeDay}
+        onSeek={value=>{setDayPlaying(false);seekDay(value)}}
+        onTogglePlay={()=>{if(dayRef.current>=1)seekDay(0);setDayPlaying(p=>!p)}}
+        onSpeed={setDaySpeed} onReset={()=>{setDayPlaying(false);seekDay(0)}}
+        onFit={()=>setFlyToLocation(dayCamera(dayModel)||getWorldViewState())}
+        onFlyTo={setFlyToLocation}
+      />}
       <div className="grid-overlay"></div>
       
       {/* AI Chat Assistant */}

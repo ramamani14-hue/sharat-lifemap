@@ -73,7 +73,7 @@ function Stats({ data, timeRange }) {
     <div className="stats-panel">
       <div className="stat-item">
         <span className="stat-value">{stats.places.toLocaleString()}</span>
-        <span className="stat-label">Places</span>
+        <span className="stat-label">Visits</span>
       </div>
       <div className="stat-divider"></div>
       <div className="stat-item">
