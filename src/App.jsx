@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef, memo } from 'react'
 import FlowMap, { getWorldViewState } from './components/FlowMap'
 import Controls from './components/Controls'
 import Stats from './components/Stats'
@@ -8,9 +8,11 @@ import DayReplay from './components/DayReplay'
 import TimeDisplay from './components/TimeDisplay'
 import CountryStats from './components/CountryStats'
 import ChatBot from './components/ChatBot'
-import { dayKey, buildDay, dayCamera, buildCinematic, timeAt, progressAt, latestReplayDate, parseReplayLink } from './components/dayReplayModel'
+import { dayKey, buildDay, dayCamera, buildCinematic, timeAt, progressAt, latestReplayDate, parseReplayLink, replayFrame, advanceReplay, cinematicDuration } from './components/dayReplayModel'
 import './App.css'
 import './Atlas.css'
+
+const StableChatBot=memo(ChatBot)
 
 function App() {
   const [data, setData] = useState({ visits: [], trips: [], arcs: [], metadata: null })
@@ -30,15 +32,21 @@ function App() {
   const [dayPlaying,setDayPlaying] = useState(false)
   const [daySpeed,setDaySpeed] = useState(1)
   const [dayMode,setDayMode] = useState('cinematic')
-  const [dayFollow,setDayFollow] = useState(true)
+  const [dayFollow,setDayFollow] = useState(false)
   const [insightsOpen,setInsightsOpen] = useState(false)
   const dayRef = useRef(0)
+  const replayTransport = useRef({progress:0,phase:'motion',remainingMs:0})
   const initialReplayLink = useRef(false)
   const dayModel = useMemo(()=>dayDate?buildDay(dayDate,data.visits,data.trips):null,[dayDate,data.visits,data.trips])
   const cinematic = useMemo(()=>buildCinematic(dayModel),[dayModel])
   const latestDate = useMemo(()=>data.metadata?.maxTimestamp?latestReplayDate(data.trips,data.metadata.maxTimestamp):'', [data.trips,data.metadata])
   const reducedMotion = () => typeof window!=='undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  const seekDay = value => { dayRef.current=Math.max(0,Math.min(1,value));setDayProgress(dayRef.current) }
+  const seekDay = (value,intro=false) => {
+    dayRef.current=Math.max(0,Math.min(1,value))
+    replayTransport.current={progress:dayRef.current,phase:intro?'intro':'motion',remainingMs:intro?1800:0}
+    setDayProgress(dayRef.current)
+  }
+  const fitReplay = (model=dayModel,mode=dayMode) => replayFrame(model,window.innerWidth,window.innerHeight,mode==='cinematic')||getWorldViewState()
   const updateReplayUrl = (date,mode) => {
     const url=new URL(window.location.href)
     if(date){url.searchParams.set('day',date);url.searchParams.set('mode',mode)}
@@ -48,15 +56,15 @@ function App() {
   const openDay = (key,requestedMode) => {
     if(!key)return
     const mode=requestedMode||(dayReplayActive?dayMode:'cinematic')
-    stopAnimation();seekDay(0);setDayDate(key);setDayMode(mode)
-    setDayPlaying(mode==='cinematic'&&!reducedMotion());setDayFollow(mode==='cinematic'&&!reducedMotion())
+    stopAnimation();seekDay(0,mode==='cinematic'&&!reducedMotion());setDayDate(key);setDayMode(mode)
+    setDayPlaying(mode==='cinematic'&&!reducedMotion());setDayFollow(false)
     setFlyToLocation(null);setDayReplayActive(true);updateReplayUrl(key,mode)
   }
   const changeDayMode = mode => {
     if(mode===dayMode||!dayModel)return
     const timestamp=dayMode==='cinematic'?timeAt(cinematic.schedule,dayRef.current):dayModel.start+dayRef.current*86400
     seekDay(mode==='cinematic'?progressAt(cinematic.schedule,timestamp):(timestamp-dayModel.start)/86400)
-    setDayMode(mode);setDayFollow(mode==='cinematic'&&!reducedMotion())
+    setDayMode(mode);setDayFollow(false)
     setDayPlaying(false);updateReplayUrl(dayDate,mode)
   }
   const closeDay = () => { setDayPlaying(false);setDayReplayActive(false);setFlyToLocation(getWorldViewState());updateReplayUrl(null) }
@@ -68,18 +76,19 @@ function App() {
   },[data.metadata])
   useEffect(()=>{
     if(!dayReplayActive||!dayModel)return
-    if(dayMode==='chronological'||reducedMotion()||!dayModel.events.length)setFlyToLocation(dayCamera(dayModel)||getWorldViewState())
-    if(!dayModel.events.length)setDayPlaying(false)
+    setFlyToLocation({...fitReplay(),transitionDuration:reducedMotion()?0:1600})
+    if(!dayModel.events.length||(dayMode==='cinematic'&&!cinematic?.motionBudget))setDayPlaying(false)
   },[dayReplayActive,dayModel,dayMode])
   useEffect(()=>{
     if(!dayReplayActive||!dayPlaying||!dayModel?.events.length)return
     let frame,prev=null
+    const duration=cinematicDuration(dayModel)
     const tick=now=>{
       if(prev!==null){
-        const next=dayRef.current+Math.min(now-prev,250)*daySpeed/(dayMode==='cinematic'?15000:30000)
-        dayRef.current=dayMode==='cinematic'?next%1:Math.min(1,next)
-        setDayProgress(dayRef.current)
-        if(dayMode==='chronological'&&dayRef.current>=1){setDayPlaying(false);return}
+        const state=advanceReplay(replayTransport.current,now-prev,daySpeed,dayMode,duration)
+        replayTransport.current=state
+        if(state.progress!==dayRef.current){dayRef.current=state.progress;setDayProgress(state.progress)}
+        if(state.phase==='ended'){setDayPlaying(false);return}
       }
       prev=now;frame=requestAnimationFrame(tick)
     }
@@ -346,15 +355,15 @@ function App() {
         following={dayFollow} onFollow={()=>setDayFollow(v=>!v)}
         onDateChange={openDay} onExit={closeDay}
         onSeek={value=>{setDayPlaying(false);seekDay(value)}}
-        onTogglePlay={()=>{if(dayRef.current>=1)seekDay(0);setDayPlaying(p=>!p)}}
+        onTogglePlay={()=>{if(dayPlaying){setDayPlaying(false);return}if(dayRef.current>=1)seekDay(0);setDayPlaying(true)}}
         onSpeed={setDaySpeed} onReset={()=>{seekDay(0);setDayPlaying(dayMode==='cinematic'&&!!dayModel?.events.length)}}
-        onFit={()=>{setDayFollow(false);setFlyToLocation(dayCamera(dayModel)||getWorldViewState())}}
+        onFit={()=>{setDayFollow(false);setFlyToLocation({...fitReplay(),transitionDuration:reducedMotion()?0:1200})}}
         onFlyTo={location=>{setDayFollow(false);setFlyToLocation(location)}}
       />}
       <div className="grid-overlay"></div>
       
       {/* AI Chat Assistant */}
-      <ChatBot 
+      <StableChatBot 
         visits={data.visits}
         metadata={data.metadata}
       />

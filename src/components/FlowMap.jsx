@@ -61,7 +61,7 @@ function aggregateToGrid(points, cellSize = 0.02) {
 }
 import { FlyToInterpolator } from '@deck.gl/core'
 import 'maplibre-gl/dist/maplibre-gl.css'
-import { eventAtTime, timeAt, routeHead, cinematicCamera, distance, lngDelta, wrapLng } from './dayReplayModel'
+import { eventAtTime, timeAt, routeHead, cinematicCamera, easeReplayCamera } from './dayReplayModel'
 
 // Dark map style
 const MAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json'
@@ -450,21 +450,13 @@ function FlowMap({
     }
   }, [animating,dayReplayActive,animatedTrips.length])
 
-  // Follow recorded route geometry only. At disconnected segments or loop boundaries, cut rather
-  // than simulate travel between them. Manual map interaction disables follow.
+  // Stable by default; optional follow is eased and bounded even at disconnected trips.
   useEffect(()=>{
     if(!dayReplayActive||dayMode!=='cinematic'||!dayFollow||!dayModel||!cinematic){followRef.current=null;return}
-    const prior=followRef.current,initial=!prior||prior.date!==dayModel.date,looped=!!prior&&dayProgress<prior.progress-.2
-    const target=cinematicCamera(dayModel,cinematic,dayProgress,initial||looped)
-    followRef.current={date:dayModel.date,progress:dayProgress,id:target?.id||prior?.id}
-    if(!target)return
-    setViewState(prev=>{
-      const jump=initial||looped||(prior?.id!==target.id&&distance([prev.longitude,prev.latitude],[target.longitude,target.latitude])>2)
-      const {id,...camera}=target
-      const ratio=jump?1:.22
-      const longitude=wrapLng(prev.longitude+lngDelta(prev.longitude,camera.longitude)*ratio),latitude=prev.latitude+(camera.latitude-prev.latitude)*ratio,zoom=prev.zoom+(camera.zoom-prev.zoom)*ratio,pitch=prev.pitch+(camera.pitch-prev.pitch)*ratio
-      return {...prev,longitude,latitude,zoom,pitch,bearing:0,transitionDuration:0,transitionInterpolator:undefined}
-    })
+    const now=performance.now(),prior=followRef.current
+    followRef.current=now
+    const target=cinematicCamera(dayModel,cinematic,dayProgress,prior===null)
+    if(target)setViewState(prev=>easeReplayCamera(prev,target,prior===null?16.667:now-prior))
   },[dayReplayActive,dayMode,dayFollow,dayModel,cinematic,dayProgress])
 
   // Fly to location
@@ -477,7 +469,7 @@ function FlowMap({
         zoom: flyToLocation.zoom ?? 13,
         pitch: flyToLocation.pitch ?? 38,
         bearing: flyToLocation.bearing ?? 0,
-        transitionDuration: 2000,
+        transitionDuration: flyToLocation.transitionDuration ?? 2000,
         transitionInterpolator: new FlyToInterpolator()
       }))
       setFlyToLocation(null)
@@ -489,6 +481,7 @@ function FlowMap({
     if (info.object) {
       const coords = info.object.coordinates || info.object.source
       if (coords) {
+        if(dayReplayActive)onStopFollow?.()
         setViewState(prev => ({
           ...prev,
           longitude: coords[0],
@@ -499,7 +492,7 @@ function FlowMap({
         }))
       }
     }
-  }, [])
+  }, [dayReplayActive,onStopFollow])
 
   const getVisitColor = useCallback((d) => {
     return getTimeColor(d.timestamp, minTime, maxTime)
@@ -575,8 +568,8 @@ function FlowMap({
       if(isCinematic){
         result.push(new ScatterplotLayer({id:'day-endpoints',data:markers,getPosition:d=>d.position,getRadius:7,radiusUnits:'pixels',getFillColor:d=>d.kind==='start'?[131,216,229,235]:[234,197,138,235],getLineColor:[10,18,26,255],stroked:true,lineWidthMinPixels:2}))
         if(head)result.push(
-          new ScatterplotLayer({id:'day-head-halo',data:[head],getPosition:d=>d.coordinates,getRadius:13,radiusUnits:'pixels',getFillColor:[131,216,229,48]}),
-          new ScatterplotLayer({id:'day-head-core',data:[head],getPosition:d=>d.coordinates,getRadius:4,radiusUnits:'pixels',getFillColor:[250,255,255,255],getLineColor:[131,216,229,255],stroked:true,lineWidthMinPixels:1.5})
+          new ScatterplotLayer({id:'day-head-halo',data:[head],getPosition:d=>d.coordinates,getRadius:13,radiusUnits:'pixels',getFillColor:d=>[131,216,229,Math.round(48*d.opacity)]}),
+          new ScatterplotLayer({id:'day-head-core',data:[head],getPosition:d=>d.coordinates,getRadius:4,radiusUnits:'pixels',getFillColor:d=>[250,255,255,Math.round(255*d.opacity)],getLineColor:d=>[131,216,229,Math.round(255*d.opacity)],stroked:true,lineWidthMinPixels:1.5})
         )
       }
       return result

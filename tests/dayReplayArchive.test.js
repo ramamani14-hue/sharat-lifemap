@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {dayKey,buildDay,buildCinematic,progressAt,timeAt,cinematicCamera,valid,parseReplayLink} from '../src/components/dayReplayModel.js'
+import {dayKey,buildDay,buildCinematic,progressAt,timeAt,cinematicCamera,valid,parseReplayLink,replayFrame,cinematicDuration,easeReplayCamera} from '../src/components/dayReplayModel.js'
 const load=name=>JSON.parse(readFileSync(new URL('../public/data/'+name,import.meta.url),'utf8'))
 test('all archive days have valid routes, reversible playback clocks and valid cameras',()=>{
  const visits=load('visits.json'),trips=load('trips.json'),days=new Map()
@@ -37,4 +37,21 @@ test('review dates use the expected default and safe query parameter validation'
  assert.equal(parseReplayLink('?day=2025-02-30',meta),null)
  assert.equal(parseReplayLink('?day=1900-01-01',meta),null)
  assert.equal(parseReplayLink('?day=2027-01-01',meta),null)
+})
+
+test('September 6 regression: stable framing, bounded optional follow and disconnected routes',()=>{
+ const model=buildDay('2025-09-06',load('visits.json'),load('trips.json')),c=buildCinematic(model)
+ assert.equal(model.routes.length,5);assert.equal(c.routes.length,5)
+ const frame=replayFrame(model,1440,900,true)
+ assert.ok(valid([frame.longitude,frame.latitude]))
+ assert.ok(cinematicDuration(model)>15000)
+ let camera={...frame}
+ for(let i=0;i<=900;i++){
+  const target=cinematicCamera(model,c,i/900,i===0)
+  if(!target)continue
+  const next=easeReplayCamera(camera,target,16.667)
+  const delta=((next.longitude-camera.longitude+540)%360)-180
+  assert.ok(Math.abs(delta)*512*2**camera.zoom/360<=5.0001,'no longitude teleport')
+  camera=next
+ }
 })
