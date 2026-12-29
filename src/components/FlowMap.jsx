@@ -61,7 +61,7 @@ function aggregateToGrid(points, cellSize = 0.02) {
 }
 import { FlyToInterpolator } from '@deck.gl/core'
 import 'maplibre-gl/dist/maplibre-gl.css'
-import { currentEvent } from './dayReplayModel'
+import { eventAtTime, timeAt, routeHead, cinematicCamera, distance, lngDelta, wrapLng } from './dayReplayModel'
 
 // Dark map style
 const MAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json'
@@ -88,12 +88,17 @@ function FlowMap({
   setFlyToLocation,
   dayReplayActive,
   dayModel,
-  dayProgress=0
+  dayProgress=0,
+  cinematic,
+  dayMode='cinematic',
+  dayFollow=false,
+  onStopFollow
 }) {
   const [viewState, setViewState] = useState(getWorldViewState)
   const [tripsTime, setTripsTime] = useState(0)
   const [countriesGeoJson, setCountriesGeoJson] = useState(null)
   const tripsAnimationRef = useRef(null)
+  const followRef = useRef(null)
 
   const { visits = [], metadata } = data || {}
   const minTime = metadata?.minTimestamp || 0
@@ -445,6 +450,23 @@ function FlowMap({
     }
   }, [animating,dayReplayActive,animatedTrips.length])
 
+  // Follow recorded route geometry only. At disconnected segments or loop boundaries, cut rather
+  // than simulate travel between them. Manual map interaction disables follow.
+  useEffect(()=>{
+    if(!dayReplayActive||dayMode!=='cinematic'||!dayFollow||!dayModel||!cinematic){followRef.current=null;return}
+    const prior=followRef.current,initial=!prior||prior.date!==dayModel.date,looped=!!prior&&dayProgress<prior.progress-.2
+    const target=cinematicCamera(dayModel,cinematic,dayProgress,initial||looped)
+    followRef.current={date:dayModel.date,progress:dayProgress,id:target?.id||prior?.id}
+    if(!target)return
+    setViewState(prev=>{
+      const jump=initial||looped||(prior?.id!==target.id&&distance([prev.longitude,prev.latitude],[target.longitude,target.latitude])>2)
+      const {id,...camera}=target
+      const ratio=jump?1:.22
+      const longitude=wrapLng(prev.longitude+lngDelta(prev.longitude,camera.longitude)*ratio),latitude=prev.latitude+(camera.latitude-prev.latitude)*ratio,zoom=prev.zoom+(camera.zoom-prev.zoom)*ratio,pitch=prev.pitch+(camera.pitch-prev.pitch)*ratio
+      return {...prev,longitude,latitude,zoom,pitch,bearing:0,transitionDuration:0,transitionInterpolator:undefined}
+    })
+  },[dayReplayActive,dayMode,dayFollow,dayModel,cinematic,dayProgress])
+
   // Fly to location
   useEffect(() => {
     if (flyToLocation) {
@@ -534,14 +556,30 @@ function FlowMap({
     const result = []
     if(dayReplayActive){
       if(!dayModel)return result
-      const selected=currentEvent(dayModel,dayProgress),t=dayProgress*10000,routes=dayModel.routes
-      return [
-        new PathLayer({id:'day-context',data:routes,getPath:d=>d.path,getColor:[113,156,200,100],getWidth:2,widthUnits:'pixels',capRounded:true,jointRounded:true}),
-        new TripsLayer({id:'day-glow',data:routes,getPath:d=>d.path,getTimestamps:d=>d.timestamps,getColor:[131,216,229,65],widthMinPixels:6,widthMaxPixels:6,trailLength:10000,currentTime:t,shadowEnabled:false,capRounded:true,jointRounded:true}),
-        new TripsLayer({id:'day-progress',data:routes,getPath:d=>d.path,getTimestamps:d=>d.timestamps,getColor:[185,236,239,235],widthMinPixels:2,widthMaxPixels:3,trailLength:10000,currentTime:t,shadowEnabled:false,capRounded:true,jointRounded:true}),
-        new ScatterplotLayer({id:'day-visits',data:dayModel.visits,getPosition:d=>d.coordinates,getRadius:5,radiusUnits:'pixels',getFillColor:d=>d.timestamp<=dayModel.start+dayProgress*86400?[234,197,138,245]:[143,165,183,190],getLineColor:[8,14,22,255],stroked:true,lineWidthMinPixels:1,pickable:true,onClick:handleClick,updateTriggers:{getFillColor:[dayProgress]}}),
+      const isCinematic=dayMode==='cinematic'&&!!cinematic
+      const now=isCinematic?Math.min(dayModel.end-1,timeAt(cinematic.schedule,dayProgress)):dayModel.start+Math.min(86399,dayProgress*86400)
+      const selected=eventAtTime(dayModel,now),t=dayProgress*10000,routes=isCinematic?cinematic.routes:dayModel.routes
+      const head=isCinematic?routeHead(routes,dayProgress):null
+      const markers=routes.length?[{position:routes[0].path[0],kind:'start'},{position:routes[routes.length-1].path.at(-1),kind:'end'}]:[]
+      const trail=(id,color,width,length)=>new TripsLayer({id,data:routes,getPath:d=>d.path,getTimestamps:d=>d.timestamps,getColor:color,widthMinPixels:width,widthMaxPixels:width,trailLength:length,currentTime:t,shadowEnabled:false,capRounded:true,jointRounded:true,wrapLongitude:true})
+      result.push(new PathLayer({id:'day-context',data:routes,getPath:d=>d.path,getColor:[113,156,200,85],getWidth:2,widthUnits:'pixels',capRounded:true,jointRounded:true,wrapLongitude:true}))
+      if(isCinematic){
+        result.push(trail('day-tail-outer',[82,154,221,30],14,4400),trail('day-tail-mid',[103,199,226,100],8,3000),trail('day-tail-inner',[159,235,242,180],4,1900),trail('day-tail-core',[239,252,255,255],2.3,1050))
+      }else{
+        result.push(trail('day-glow',[131,216,229,65],6,10000),trail('day-progress',[185,236,239,235],2.5,10000))
+      }
+      result.push(
+        new ScatterplotLayer({id:'day-visits',data:dayModel.visits,getPosition:d=>d.coordinates,getRadius:5,radiusUnits:'pixels',getFillColor:d=>d.timestamp<=now?[234,197,138,245]:[143,165,183,190],getLineColor:[8,14,22,255],stroked:true,lineWidthMinPixels:1,pickable:true,onClick:handleClick,updateTriggers:{getFillColor:[now]}}),
         new ScatterplotLayer({id:'day-active',data:selected?.type==='visit'?[selected]:[],getPosition:d=>d.coordinates,getRadius:11,radiusUnits:'pixels',filled:false,stroked:true,getLineColor:[234,197,138,235],lineWidthMinPixels:2})
-      ]
+      )
+      if(isCinematic){
+        result.push(new ScatterplotLayer({id:'day-endpoints',data:markers,getPosition:d=>d.position,getRadius:7,radiusUnits:'pixels',getFillColor:d=>d.kind==='start'?[131,216,229,235]:[234,197,138,235],getLineColor:[10,18,26,255],stroked:true,lineWidthMinPixels:2}))
+        if(head)result.push(
+          new ScatterplotLayer({id:'day-head-halo',data:[head],getPosition:d=>d.coordinates,getRadius:13,radiusUnits:'pixels',getFillColor:[131,216,229,48]}),
+          new ScatterplotLayer({id:'day-head-core',data:[head],getPosition:d=>d.coordinates,getRadius:4,radiusUnits:'pixels',getFillColor:[250,255,255,255],getLineColor:[131,216,229,255],stroked:true,lineWidthMinPixels:1.5})
+        )
+      }
+      return result
     }
 
     // Country polygons layer - glowing effect
@@ -766,6 +804,8 @@ function FlowMap({
     dayReplayActive,
     dayModel,
     dayProgress,
+    dayMode,
+    cinematic,
     countriesGeoJson,
     visitedCountries,
     getVisitColor, 
@@ -779,7 +819,10 @@ function FlowMap({
     <div className="map-container">
       <DeckGL
         viewState={viewState}
-        onViewStateChange={({ viewState }) => setViewState(viewState)}
+        onViewStateChange={({ viewState, interactionState }) => {
+          if(dayReplayActive&&dayFollow&&(interactionState?.isDragging||interactionState?.isPanning||interactionState?.isZooming||interactionState?.isRotating))onStopFollow?.()
+          setViewState(viewState)
+        }}
         controller={true}
         layers={layers}
         getTooltip={({ object }) => object && {

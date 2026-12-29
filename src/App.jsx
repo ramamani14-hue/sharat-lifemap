@@ -8,7 +8,7 @@ import DayReplay from './components/DayReplay'
 import TimeDisplay from './components/TimeDisplay'
 import CountryStats from './components/CountryStats'
 import ChatBot from './components/ChatBot'
-import { dayKey, buildDay, dayCamera } from './components/dayReplayModel'
+import { dayKey, buildDay, dayCamera, buildCinematic, timeAt, progressAt, latestReplayDate } from './components/dayReplayModel'
 import './App.css'
 import './Atlas.css'
 
@@ -29,27 +29,50 @@ function App() {
   const [dayProgress,setDayProgress] = useState(0)
   const [dayPlaying,setDayPlaying] = useState(false)
   const [daySpeed,setDaySpeed] = useState(1)
+  const [dayMode,setDayMode] = useState('cinematic')
+  const [dayFollow,setDayFollow] = useState(true)
   const [insightsOpen,setInsightsOpen] = useState(false)
   const dayRef = useRef(0)
   const dayModel = useMemo(()=>dayDate?buildDay(dayDate,data.visits,data.trips):null,[dayDate,data.visits,data.trips])
+  const cinematic = useMemo(()=>buildCinematic(dayModel),[dayModel])
+  const latestDate = useMemo(()=>data.metadata?.maxTimestamp?latestReplayDate(data.trips,data.metadata.maxTimestamp):'', [data.trips,data.metadata])
+  const reducedMotion = () => typeof window!=='undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
   const seekDay = value => { dayRef.current=Math.max(0,Math.min(1,value));setDayProgress(dayRef.current) }
-  const openDay = key => { stopAnimation();setDayPlaying(false);seekDay(0);setDayDate(key);setDayReplayActive(true) }
+  const openDay = key => {
+    if(!key)return
+    const mode=dayReplayActive?dayMode:'cinematic'
+    stopAnimation();seekDay(0);setDayDate(key);setDayMode(mode)
+    setDayPlaying(mode==='cinematic'&&!reducedMotion());setDayFollow(mode==='cinematic'&&!reducedMotion())
+    setFlyToLocation(null);setDayReplayActive(true)
+  }
+  const changeDayMode = mode => {
+    if(mode===dayMode||!dayModel)return
+    const timestamp=dayMode==='cinematic'?timeAt(cinematic.schedule,dayRef.current):dayModel.start+dayRef.current*86400
+    seekDay(mode==='cinematic'?progressAt(cinematic.schedule,timestamp):(timestamp-dayModel.start)/86400)
+    setDayMode(mode);setDayFollow(mode==='cinematic'&&!reducedMotion())
+    setDayPlaying(false)
+  }
   const closeDay = () => { setDayPlaying(false);setDayReplayActive(false);setFlyToLocation(getWorldViewState()) }
-  useEffect(()=>{if(dayReplayActive&&dayModel)setFlyToLocation(dayCamera(dayModel)||getWorldViewState())},[dayReplayActive,dayModel])
+  useEffect(()=>{
+    if(!dayReplayActive||!dayModel)return
+    if(dayMode==='chronological'||reducedMotion()||!dayModel.events.length)setFlyToLocation(dayCamera(dayModel)||getWorldViewState())
+    if(!dayModel.events.length)setDayPlaying(false)
+  },[dayReplayActive,dayModel,dayMode])
   useEffect(()=>{
     if(!dayReplayActive||!dayPlaying||!dayModel?.events.length)return
     let frame,prev=null
     const tick=now=>{
       if(prev!==null){
-        dayRef.current=Math.min(1,dayRef.current+Math.min(now-prev,250)*daySpeed/30000)
+        const next=dayRef.current+Math.min(now-prev,250)*daySpeed/(dayMode==='cinematic'?15000:30000)
+        dayRef.current=dayMode==='cinematic'?next%1:Math.min(1,next)
         setDayProgress(dayRef.current)
-        if(dayRef.current>=1){setDayPlaying(false);return}
+        if(dayMode==='chronological'&&dayRef.current>=1){setDayPlaying(false);return}
       }
       prev=now;frame=requestAnimationFrame(tick)
     }
     frame=requestAnimationFrame(tick)
     return ()=>cancelAnimationFrame(frame)
-  },[dayReplayActive,dayPlaying,daySpeed,dayModel])
+  },[dayReplayActive,dayPlaying,daySpeed,dayModel,dayMode])
   
   // Animation state refs
   const animationStartRange = useRef(null)
@@ -234,6 +257,10 @@ function App() {
         dayReplayActive={dayReplayActive}
         dayModel={dayModel}
         dayProgress={dayProgress}
+        cinematic={cinematic}
+        dayMode={dayMode}
+        dayFollow={dayFollow}
+        onStopFollow={()=>setDayFollow(false)}
       />
       
       {!dayReplayActive && <div className="ui-overlay">
@@ -247,7 +274,7 @@ function App() {
           
           <div className="atlas-actions">
             <button className="atlas-button" onClick={()=>setFlyToLocation(getWorldViewState())}>World view</button>
-            <button className="atlas-button primary" disabled={!data.metadata?.maxTimestamp} onClick={()=>openDay(dayKey(data.metadata.maxTimestamp))}>Day in the life</button>
+            <button className="atlas-button primary" disabled={!latestDate} onClick={()=>openDay(latestDate)}>Day in the life</button>
           </div>
           <Stats 
             data={data}
@@ -301,13 +328,15 @@ function App() {
       </div>}
       {dayReplayActive && <DayReplay
         model={dayModel} date={dayDate} metadata={data.metadata}
-        progress={dayProgress} playing={dayPlaying} speed={daySpeed}
+        progress={dayProgress} playing={dayPlaying&&!!dayModel?.events.length} speed={daySpeed}
+        mode={dayMode} cinematic={cinematic} onModeChange={changeDayMode}
+        following={dayFollow} onFollow={()=>setDayFollow(v=>!v)}
         onDateChange={openDay} onExit={closeDay}
         onSeek={value=>{setDayPlaying(false);seekDay(value)}}
         onTogglePlay={()=>{if(dayRef.current>=1)seekDay(0);setDayPlaying(p=>!p)}}
-        onSpeed={setDaySpeed} onReset={()=>{setDayPlaying(false);seekDay(0)}}
-        onFit={()=>setFlyToLocation(dayCamera(dayModel)||getWorldViewState())}
-        onFlyTo={setFlyToLocation}
+        onSpeed={setDaySpeed} onReset={()=>{seekDay(0);setDayPlaying(dayMode==='cinematic'&&!!dayModel?.events.length)}}
+        onFit={()=>{setDayFollow(false);setFlyToLocation(dayCamera(dayModel)||getWorldViewState())}}
+        onFlyTo={location=>{setDayFollow(false);setFlyToLocation(location)}}
       />}
       <div className="grid-overlay"></div>
       
