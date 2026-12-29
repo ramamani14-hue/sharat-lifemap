@@ -22,10 +22,19 @@ jobs:
       - name: Test playback across the archive
         run: node --test tests/dayReplayModel.test.js tests/dayReplayArchive.test.js
       - run: npm run build
-      - name: Install browser test runner
+      - name: Locate preinstalled Chrome
         run: |
-          npm install --no-save --package-lock=false --ignore-scripts playwright@1.56.1
-          npx playwright install --with-deps chromium
+          CHROME="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -x "$CHROME"
+          "$CHROME" --version
+          echo "ATLAS_CHROME_PATH=$CHROME" >> "$GITHUB_ENV"
+      - name: Install isolated Playwright driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/atlas-browser"
+          npm install --prefix "$RUNNER_TEMP/atlas-browser" --no-save --package-lock=false --ignore-scripts playwright-core@1.56.1
+          DRIVER="$RUNNER_TEMP/atlas-browser/node_modules/playwright-core/index.mjs"
+          test -f "$DRIVER"
+          echo "ATLAS_PLAYWRIGHT_MODULE=$DRIVER" >> "$GITHUB_ENV"
       - name: Test built site in Chromium
         run: |
           npm run preview -- --host 127.0.0.1 --port 4173 > /tmp/atlas-preview.log 2>&1 &
@@ -33,4 +42,5 @@ jobs:
             if curl --fail --silent http://127.0.0.1:4173/ > /dev/null; then break; fi
             sleep 1
           done
+          curl --fail --silent http://127.0.0.1:4173/ > /dev/null
           node tests/dayReplay.browser.mjs

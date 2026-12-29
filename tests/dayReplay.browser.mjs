@@ -1,12 +1,15 @@
 // Integration smoke test of the actual built React app + DeckGL. A deterministic
 // basemap isolates the app from third-party tile outages.
 import assert from 'node:assert/strict'
-import {chromium} from 'playwright'
+import {pathToFileURL} from 'node:url'
+const {chromium}=await import(process.env.ATLAS_PLAYWRIGHT_MODULE?pathToFileURL(process.env.ATLAS_PLAYWRIGHT_MODULE).href:'playwright')
 const base=process.env.ATLAS_TEST_URL||'http://127.0.0.1:4173'
-const browser=await chromium.launch({headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']})
+const executablePath=process.env.ATLAS_CHROME_PATH
+const browser=await chromium.launch({headless:true,...(executablePath?{executablePath}:{}),args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']})
 try{
  const page=await browser.newPage({viewport:{width:1440,height:900}})
  const errors=[]
+ page.setDefaultTimeout(30000)
  page.on('pageerror',error=>errors.push(error.message))
  await page.route('**://basemaps.cartocdn.com/**',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({version:8,sources:{},layers:[{id:'background',type:'background',paint:{'background-color':'#101923'}}]})}))
  const button=name=>page.getByRole('button',{name,exact:true})
@@ -20,6 +23,7 @@ try{
   await page.getByRole('heading',{name:'A day in the life',exact:true}).waitFor({timeout:90000})
   assert.equal(await date().inputValue(),day)
   await visible(page.locator('.map-container canvas').first())
+  await page.waitForFunction(()=>Array.from(document.querySelectorAll('.map-container canvas')).some(canvas=>{try{return !!canvas.getContext('webgl2')}catch{return false}}),{},{timeout:30000})
  }
  async function checkLayout(){
   const p=await page.locator('.daily-panel').boundingBox(),d=await page.locator('.daily-dock').boundingBox(),h=await page.locator('.daily-heading').boundingBox()
@@ -49,12 +53,13 @@ try{
  await button('Follow route').click()
  await visible(button('Following'))
  await checkLayout()
+ console.log('Desktop playback, pause, mode switching and camera controls passed.')
  await button('Restart replay').click()
  await visible(button('Pause'))
  await slider().focus()
  await slider().press('End')
  await visible(button('Play'))
- assert.ok(await progress()>.99)
+ await page.waitForFunction(()=>Number(document.querySelector('.daily-scrub').value)>.99,{},{timeout:30000})
  await button('Play').click()
  await page.waitForFunction(()=>Number(document.querySelector('.daily-scrub').value)<.8,{},{timeout:30000})
  await button('Pause').click()
@@ -67,6 +72,7 @@ try{
  assert.equal(await date().inputValue(),'2025-10-30')
  await button('Previous day').click()
  assert.equal(await date().inputValue(),'2025-10-29')
+ console.log('Restart, scrub, loop and date navigation passed.')
  await goto('2025-12-24','chronological')
  assert.equal(await button('Chronological').getAttribute('aria-pressed'),'true')
  assert.match(await page.locator('.daily-metrics').innerText(),/0\s+Recorded routes/)
