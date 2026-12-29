@@ -1,0 +1,58 @@
+name: Atlas QA
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: atlas-qa-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Test playback across the archive
+        run: node --test tests/dayReplayModel.test.js tests/dayReplayArchive.test.js
+      - run: npm run build
+      - name: Locate preinstalled Chrome
+        run: |
+          CHROME="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -x "$CHROME"
+          "$CHROME" --version
+          echo "ATLAS_CHROME_PATH=$CHROME" >> "$GITHUB_ENV"
+      - name: Install isolated Playwright driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/atlas-browser"
+          npm install --prefix "$RUNNER_TEMP/atlas-browser" --no-save --package-lock=false --ignore-scripts playwright-core@1.56.1
+          DRIVER="$RUNNER_TEMP/atlas-browser/node_modules/playwright-core/index.mjs"
+          test -f "$DRIVER"
+          echo "ATLAS_PLAYWRIGHT_MODULE=$DRIVER" >> "$GITHUB_ENV"
+      - name: Start built site
+        id: preview
+        run: |
+          npm run preview -- --host 127.0.0.1 --port 4173 > /tmp/atlas-preview.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:4173/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:4173/ > /dev/null
+      - name: Browser QA - desktop rendering and mode switch
+        if: ${{ !cancelled() && steps.preview.outcome == 'success' }}
+        run: node tests/dayReplay.browser.mjs desktop
+      - name: Browser QA - playback controls
+        if: ${{ !cancelled() && steps.preview.outcome == 'success' }}
+        run: node tests/dayReplay.browser.mjs transport
+      - name: Browser QA - date navigation
+        if: ${{ !cancelled() && steps.preview.outcome == 'success' }}
+        run: node tests/dayReplay.browser.mjs navigation
+      - name: Browser QA - mobile layout
+        if: ${{ !cancelled() && steps.preview.outcome == 'success' }}
+        run: node tests/dayReplay.browser.mjs mobile

@@ -5,10 +5,12 @@ function DateSearch({ visits, onLocationFound, onDayReplay }) {
   const [searchDate, setSearchDate] = useState('')
   const [result, setResult] = useState(null)
   const [dayVisits, setDayVisits] = useState([])
+  const [resultDate,setResultDate] = useState('')
 
   const handleSearch = () => {
     if (!searchDate || !visits || visits.length === 0) return
     
+    setResultDate(searchDate)
     const targetDate = new Date(searchDate)
     const targetStart = targetDate.getTime() / 1000
     const targetEnd = targetStart + 86400 // +24 hours
@@ -74,6 +76,7 @@ function DateSearch({ visits, onLocationFound, onDayReplay }) {
       <div className="search-input-group">
         <input
           type="date"
+          aria-label="Find a date (UTC)"
           value={searchDate}
           onChange={(e) => setSearchDate(e.target.value)}
           onKeyPress={handleKeyPress}
@@ -98,13 +101,13 @@ function DateSearch({ visits, onLocationFound, onDayReplay }) {
                   {Math.round(result.main.durationMinutes || 0)} min
                 </span>
               </div>
-              {dayVisits.length > 1 && (
+              {dayVisits.length > 0 && (
                 <button 
                   className="replay-day-btn"
-                  onClick={() => onDayReplay(dayVisits)}
+                  onClick={() => onDayReplay(dayVisits, resultDate)}
                 >
                   <span className="replay-icon">🎬</span>
-                  Replay This Day
+                  Day in the life
                 </button>
               )}
             </>
@@ -123,7 +126,7 @@ function DateSearch({ visits, onLocationFound, onDayReplay }) {
                   })
                 }}
               >
-                Closest: {result.closest.toLocaleDateString()}
+                Closest: {result.closest.toLocaleDateString('en-US',{timeZone:'UTC'})}
               </button>
             </>
           )}

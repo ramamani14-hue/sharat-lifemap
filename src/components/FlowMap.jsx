@@ -61,50 +61,21 @@ function aggregateToGrid(points, cellSize = 0.02) {
 }
 import { FlyToInterpolator } from '@deck.gl/core'
 import 'maplibre-gl/dist/maplibre-gl.css'
+import { eventAtTime, timeAt, routeHead, cinematicCamera, easeReplayCamera } from './dayReplayModel'
 
 // Dark map style
 const MAP_STYLE = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json'
 
 // Cyberpunk color gradient: Electric Blue → Neon Purple → Hot Pink → Electric Orange
-const getTimeColor = (timestamp, minTime, maxTime) => {
-  const progress = (timestamp - minTime) / (maxTime - minTime)
-  
-  if (progress < 0.33) {
-    // Electric Blue to Neon Purple
-    const t = progress / 0.33
-    return [
-      0 + t * 147,        // 0 → 147
-      212 - t * 61,       // 212 → 151
-      255 - t * 42,       // 255 → 213
-      230
-    ]
-  } else if (progress < 0.66) {
-    // Neon Purple to Hot Pink
-    const t = (progress - 0.33) / 0.33
-    return [
-      147 + t * 108,      // 147 → 255
-      151 - t * 91,       // 151 → 60
-      213 - t * 45,       // 213 → 168
-      240
-    ]
-  } else {
-    // Hot Pink to Electric Orange
-    const t = (progress - 0.66) / 0.34
-    return [
-      255,                // 255
-      60 + t * 140,       // 60 → 200
-      168 - t * 148,      // 168 → 20
-      250
-    ]
-  }
+const getTimeColor = (timestamp,minTime,maxTime) => {
+  const p=Math.max(0,Math.min(1,(timestamp-minTime)/Math.max(1,maxTime-minTime))),stops=[[113,156,200],[131,216,229],[234,197,138]],i=Math.min(1,Math.floor(p*2)),t=p*2-i
+  return [...stops[i].map((v,j)=>Math.round(v+(stops[i+1][j]-v)*t)),205]
 }
 
-const INITIAL_VIEW_STATE = {
-  longitude: -79.4,
-  latitude: 43.65,
-  zoom: 11,
-  pitch: 55,
-  bearing: -20
+const INITIAL_VIEW_STATE = {longitude:0,latitude:18,zoom:1.2,pitch:0,bearing:0}
+export function getWorldViewState(){
+  const w=typeof window!=='undefined'?window.innerWidth:1200,h=typeof window!=='undefined'?window.innerHeight:800
+  return {...INITIAL_VIEW_STATE,zoom:Math.max(0,Math.min(1.35,Math.log2(Math.min(w,h*1.7)/512)))}
 }
 
 function FlowMap({ 
@@ -116,12 +87,18 @@ function FlowMap({
   flyToLocation,
   setFlyToLocation,
   dayReplayActive,
-  selectedDayVisits
+  dayModel,
+  dayProgress=0,
+  cinematic,
+  dayMode='cinematic',
+  dayFollow=false,
+  onStopFollow
 }) {
-  const [viewState, setViewState] = useState(INITIAL_VIEW_STATE)
+  const [viewState, setViewState] = useState(getWorldViewState)
   const [tripsTime, setTripsTime] = useState(0)
   const [countriesGeoJson, setCountriesGeoJson] = useState(null)
   const tripsAnimationRef = useRef(null)
+  const followRef = useRef(null)
 
   const { visits = [], metadata } = data || {}
   const minTime = metadata?.minTimestamp || 0
@@ -137,11 +114,11 @@ function FlowMap({
 
   // Filter data by time range
   const timeFilteredVisits = useMemo(() => {
-    if (!visits || !visits.length) return []
+    if (dayReplayActive || !visits || !visits.length) return []
     const rangeStart = minTime + (maxTime - minTime) * timeRange[0]
     const rangeEnd = minTime + (maxTime - minTime) * timeRange[1]
     return visits.filter(v => v.timestamp >= rangeStart && v.timestamp <= rangeEnd)
-  }, [visits, timeRange, minTime, maxTime])
+  }, [visits, timeRange, minTime, maxTime, dayReplayActive])
 
   // Filter actual trips data by time range and format for TripsLayer
   const { trips = [] } = data || {}
@@ -149,21 +126,8 @@ function FlowMap({
   const timeFilteredTrips = useMemo(() => {
     if (!trips || trips.length === 0) return []
     
-    let rangeStart, rangeEnd
-    
-    // If in day replay mode, use the selected day's time range
-    if (dayReplayActive && selectedDayVisits && selectedDayVisits.length > 0) {
-      const dayTimestamps = selectedDayVisits.map(v => v.timestamp)
-      const dayStart = Math.min(...dayTimestamps)
-      const dayEnd = Math.max(...dayTimestamps)
-      // Expand range slightly to capture trips that start before first visit or end after last
-      rangeStart = dayStart - 3600 // 1 hour before
-      rangeEnd = dayEnd + 3600 // 1 hour after
-    } else {
-      rangeStart = minTime + (maxTime - minTime) * timeRange[0]
-      rangeEnd = minTime + (maxTime - minTime) * timeRange[1]
-    }
-    
+    if(dayReplayActive)return []
+    const rangeStart=minTime+(maxTime-minTime)*timeRange[0],rangeEnd=minTime+(maxTime-minTime)*timeRange[1]
     // Filter by time range first
     const timeFiltered = trips.filter(trip => {
       if (!trip.path || trip.path.length < 2) return false
@@ -223,7 +187,7 @@ function FlowMap({
     }
     
     return kept
-  }, [trips, timeRange, minTime, maxTime, dayReplayActive, selectedDayVisits])
+  }, [trips,timeRange,minTime,maxTime,dayReplayActive])
   
   // Format trips for TripsLayer animation with interpolation and speed scaling
   const animatedTrips = useMemo(() => {
@@ -311,53 +275,6 @@ function FlowMap({
         ])
       }
       return points
-    }
-    
-    // For day replay: merge ALL trips into ONE continuous path
-    // This ensures a single unbroken line for the entire day
-    if (dayReplayActive) {
-      // Sort trips by start time to ensure correct order
-      const sortedTrips = [...timeFilteredTrips].sort((a, b) => 
-        a.path[0].timestamp - b.path[0].timestamp
-      )
-      
-      // Merge all trip coordinates into one continuous path
-      const allCoords = []
-      for (const trip of sortedTrips) {
-        for (const point of trip.path) {
-          allCoords.push(point.coordinates)
-        }
-      }
-      
-      if (allCoords.length < 2) {
-        return [{
-          path: allCoords,
-          timestamps: allCoords.map((_, i) => i * 100),
-          timeProgress: 0
-        }]
-      }
-      
-      // Apply smooth curve interpolation to the entire merged path
-      const smoothedPath = smoothPath(allCoords)
-      
-      // Calculate cumulative distances for timestamp distribution
-      const pathDistances = [0]
-      for (let i = 1; i < smoothedPath.length; i++) {
-        const segDist = haversineDistance(smoothedPath[i-1], smoothedPath[i])
-        pathDistances.push(pathDistances[i-1] + segDist)
-      }
-      const totalDistance = pathDistances[pathDistances.length - 1] || 1
-      
-      // Create timestamps based on distance (0 to 10000)
-      const timestamps = pathDistances.map(d => (d / totalDistance) * 10000)
-      
-      // Return a single continuous trip
-      // timeProgress for each point is its position in the day (0 = start, 1 = end)
-      return [{
-        path: smoothedPath,
-        timestamps,
-        timeProgress: 0.5 // Middle value since color will be per-point based
-      }]
     }
     
     // Regular animation: use actual timestamps
@@ -473,50 +390,9 @@ function FlowMap({
     return Array.from(arcCounts.values()).sort((a, b) => a.count - b.count)
   }, [timeFilteredVisits])
 
-  // Reset animation when day replay is activated or day changes
-  const prevDayReplayRef = useRef(dayReplayActive)
-  const prevSelectedDayRef = useRef(selectedDayVisits)
-  const shouldResetRef = useRef(false)
-  const pendingFlyToRef = useRef(false)
-  
+  // Lifetime animation only; daily replay uses the shared clock.
   useEffect(() => {
-    // Check if day replay was just activated OR if the selected day changed
-    const dayReplayJustActivated = dayReplayActive && !prevDayReplayRef.current
-    const selectedDayChanged = dayReplayActive && selectedDayVisits !== prevSelectedDayRef.current
-    
-    if (dayReplayJustActivated || selectedDayChanged) {
-      // Mark that we need to reset - this will be picked up by animation loop
-      shouldResetRef.current = true
-      pendingFlyToRef.current = true // Mark that we need to fly to the new path start
-      setTripsTime(0)
-    }
-    
-    prevDayReplayRef.current = dayReplayActive
-    prevSelectedDayRef.current = selectedDayVisits
-  }, [dayReplayActive, selectedDayVisits])
-  
-  // Separate effect to fly to path start - runs when animatedTrips updates
-  useEffect(() => {
-    if (pendingFlyToRef.current && dayReplayActive && animatedTrips.length > 0 && animatedTrips[0].path.length > 0) {
-      pendingFlyToRef.current = false
-      
-      const pathStart = animatedTrips[0].path[0]
-      setViewState(prev => ({
-        ...prev,
-        longitude: pathStart[0],
-        latitude: pathStart[1],
-        zoom: 14,
-        pitch: 55,
-        bearing: Math.random() * 40 - 20,
-        transitionDuration: 2000,
-        transitionInterpolator: new FlyToInterpolator()
-      }))
-    }
-  }, [animatedTrips, dayReplayActive])
-
-  // Trips animation - runs for both regular animation and day replay
-  useEffect(() => {
-    const shouldAnimate = (animating || dayReplayActive) && animatedTrips.length > 0
+    const shouldAnimate = animating && !dayReplayActive && animatedTrips.length > 0
     
     if (!shouldAnimate) {
       if (tripsAnimationRef.current) {
@@ -535,23 +411,8 @@ function FlowMap({
     let isPaused = true
     let pauseStartTime = Date.now()
     
-    // Check if we need to reset (new day selected)
-    if (shouldResetRef.current) {
-      shouldResetRef.current = false
-      isPaused = true
-      pauseStartTime = Date.now()
-    }
-    
     const animate = () => {
       const now = Date.now()
-      
-      // Check for external reset request (new day selected)
-      if (shouldResetRef.current) {
-        shouldResetRef.current = false
-        isPaused = true
-        pauseStartTime = now
-        setTripsTime(0)
-      }
       
       // Handle pause at start and between loops
       if (isPaused) {
@@ -587,7 +448,16 @@ function FlowMap({
         cancelAnimationFrame(tripsAnimationRef.current)
       }
     }
-  }, [animating, dayReplayActive, animatedTrips.length, selectedDayVisits])
+  }, [animating,dayReplayActive,animatedTrips.length])
+
+  // Stable by default; optional follow is eased and bounded even at disconnected trips.
+  useEffect(()=>{
+    if(!dayReplayActive||dayMode!=='cinematic'||!dayFollow||!dayModel||!cinematic){followRef.current=null;return}
+    const now=performance.now(),prior=followRef.current
+    followRef.current=now
+    const target=cinematicCamera(dayModel,cinematic,dayProgress,prior===null)
+    if(target)setViewState(prev=>easeReplayCamera(prev,target,prior===null?16.667:now-prior))
+  },[dayReplayActive,dayMode,dayFollow,dayModel,cinematic,dayProgress])
 
   // Fly to location
   useEffect(() => {
@@ -596,10 +466,10 @@ function FlowMap({
         ...prev,
         longitude: flyToLocation.longitude,
         latitude: flyToLocation.latitude,
-        zoom: flyToLocation.zoom || 13,
-        pitch: 55,
-        bearing: Math.random() * 40 - 20,
-        transitionDuration: 2000,
+        zoom: flyToLocation.zoom ?? 13,
+        pitch: flyToLocation.pitch ?? 38,
+        bearing: flyToLocation.bearing ?? 0,
+        transitionDuration: flyToLocation.transitionDuration ?? 2000,
         transitionInterpolator: new FlyToInterpolator()
       }))
       setFlyToLocation(null)
@@ -611,6 +481,7 @@ function FlowMap({
     if (info.object) {
       const coords = info.object.coordinates || info.object.source
       if (coords) {
+        if(dayReplayActive)onStopFollow?.()
         setViewState(prev => ({
           ...prev,
           longitude: coords[0],
@@ -621,7 +492,7 @@ function FlowMap({
         }))
       }
     }
-  }, [])
+  }, [dayReplayActive,onStopFollow])
 
   const getVisitColor = useCallback((d) => {
     return getTimeColor(d.timestamp, minTime, maxTime)
@@ -642,6 +513,7 @@ function FlowMap({
 
   // Calculate visited countries with days spent
   const visitedCountries = useMemo(() => {
+    if(dayReplayActive)return {}
     const rangeStart = minTime + (maxTime - minTime) * timeRange[0]
     const rangeEnd = minTime + (maxTime - minTime) * timeRange[1]
     
@@ -672,10 +544,37 @@ function FlowMap({
       result[country] = days.size
     }
     return result
-  }, [visits, timeRange, minTime, maxTime])
+  }, [visits, timeRange, minTime, maxTime, dayReplayActive])
 
   const layers = useMemo(() => {
     const result = []
+    if(dayReplayActive){
+      if(!dayModel)return result
+      const isCinematic=dayMode==='cinematic'&&!!cinematic
+      const now=isCinematic?Math.min(dayModel.end-1,timeAt(cinematic.schedule,dayProgress)):dayModel.start+Math.min(86399,dayProgress*86400)
+      const selected=eventAtTime(dayModel,now),t=dayProgress*10000,routes=isCinematic?cinematic.routes:dayModel.routes
+      const head=isCinematic?routeHead(routes,dayProgress):null
+      const markers=routes.length?[{position:routes[0].path[0],kind:'start'},{position:routes[routes.length-1].path.at(-1),kind:'end'}]:[]
+      const trail=(id,color,width,length)=>new TripsLayer({id,data:routes,getPath:d=>d.path,getTimestamps:d=>d.timestamps,getColor:color,widthMinPixels:width,widthMaxPixels:width,trailLength:length,currentTime:t,shadowEnabled:false,capRounded:true,jointRounded:true,wrapLongitude:true})
+      result.push(new PathLayer({id:'day-context',data:routes,getPath:d=>d.path,getColor:[113,156,200,85],getWidth:2,widthUnits:'pixels',capRounded:true,jointRounded:true,wrapLongitude:true}))
+      if(isCinematic){
+        result.push(trail('day-tail-outer',[82,154,221,30],14,4400),trail('day-tail-mid',[103,199,226,100],8,3000),trail('day-tail-inner',[159,235,242,180],4,1900),trail('day-tail-core',[239,252,255,255],2.3,1050))
+      }else{
+        result.push(trail('day-glow',[131,216,229,65],6,10000),trail('day-progress',[185,236,239,235],2.5,10000))
+      }
+      result.push(
+        new ScatterplotLayer({id:'day-visits',data:dayModel.visits,getPosition:d=>d.coordinates,getRadius:5,radiusUnits:'pixels',getFillColor:d=>d.timestamp<=now?[234,197,138,245]:[143,165,183,190],getLineColor:[8,14,22,255],stroked:true,lineWidthMinPixels:1,pickable:true,onClick:handleClick,updateTriggers:{getFillColor:[now]}}),
+        new ScatterplotLayer({id:'day-active',data:selected?.type==='visit'?[selected]:[],getPosition:d=>d.coordinates,getRadius:11,radiusUnits:'pixels',filled:false,stroked:true,getLineColor:[234,197,138,235],lineWidthMinPixels:2})
+      )
+      if(isCinematic){
+        result.push(new ScatterplotLayer({id:'day-endpoints',data:markers,getPosition:d=>d.position,getRadius:7,radiusUnits:'pixels',getFillColor:d=>d.kind==='start'?[131,216,229,235]:[234,197,138,235],getLineColor:[10,18,26,255],stroked:true,lineWidthMinPixels:2}))
+        if(head)result.push(
+          new ScatterplotLayer({id:'day-head-halo',data:[head],getPosition:d=>d.coordinates,getRadius:13,radiusUnits:'pixels',getFillColor:d=>[131,216,229,Math.round(48*d.opacity)]}),
+          new ScatterplotLayer({id:'day-head-core',data:[head],getPosition:d=>d.coordinates,getRadius:4,radiusUnits:'pixels',getFillColor:d=>[250,255,255,Math.round(255*d.opacity)],getLineColor:d=>[131,216,229,Math.round(255*d.opacity)],stroked:true,lineWidthMinPixels:1.5})
+        )
+      }
+      return result
+    }
 
     // Country polygons layer - glowing effect
     if (countriesGeoJson) {
@@ -700,7 +599,7 @@ function FlowMap({
             // Use log scale for better distribution
             const t = Math.min(Math.log(days + 1) / Math.log(maxDays + 1), 1)
             // Base alpha reduced by zoom factor
-            const baseAlpha = 25 + t * 100
+            const baseAlpha = 10 + t * 40
             const zoomAdjustedAlpha = Math.round(baseAlpha * zoomAlphaFactor)
             return [
               0,                              // R: 0 (pure cyan)
@@ -715,13 +614,13 @@ function FlowMap({
             const t = Math.min(Math.log(days + 1) / Math.log(maxDays + 1), 1)
             // Border stays more visible but still fades somewhat
             const borderAlphaFactor = Math.max(0.3, zoomAlphaFactor)
-            return [0, 212, 255, Math.round((150 + t * 105) * borderAlphaFactor)]
+            return [131,216,229,Math.round((45+t*65)*borderAlphaFactor)]
           },
           getLineWidth: f => {
             const days = visitedCountries[f.properties.name] || 0
             if (days === 0) return 0
             const t = Math.min(Math.log(days + 1) / Math.log(maxDays + 1), 1)
-            return 2 + t * 4 // Width: 2 -> 6
+            return .7+t*1.1
           },
           lineWidthMinPixels: 2,
           lineWidthMaxPixels: 8,
@@ -735,124 +634,21 @@ function FlowMap({
     }
 
     // Trips Layer - animated when playing or day replay, static otherwise
-    if (visibleLayers.trips || dayReplayActive) {
-      if ((animating || dayReplayActive) && animatedTrips.length > 0) {
+    if (visibleLayers.trips) {
+      if (animating && animatedTrips.length > 0) {
         
-        // For day replay: First add static background path (rendered first = bottom)
-        if (dayReplayActive && animatedTrips.length > 0 && animatedTrips[0].path.length > 1) {
-          const fullPath = animatedTrips[0].path
-          const numSegments = Math.min(50, Math.max(10, Math.floor(fullPath.length / 5)))
-          const segmentSize = Math.ceil(fullPath.length / numSegments)
-          
-          const gradientSegments = []
-          for (let i = 0; i < numSegments; i++) {
-            const startIdx = i * segmentSize
-            const endIdx = Math.min((i + 1) * segmentSize + 1, fullPath.length)
-            if (startIdx >= fullPath.length - 1) break
-            
-            gradientSegments.push({
-              path: fullPath.slice(startIdx, endIdx),
-              timeProgress: i / (numSegments - 1)
-            })
-          }
-          
-          // Static background path - added FIRST so it's at bottom
-          result.push(
-            new PathLayer({
-              id: 'day-replay-path-bg',
-              data: gradientSegments,
-              getPath: d => d.path,
-              getColor: d => {
-                const t = d.timeProgress || 0
-                return [
-                  Math.round(t * 200),
-                  Math.round(220 - t * 170),
-                  255,
-                  38
-                ]
-              },
-              getWidth: 4,
-              widthMinPixels: 3,
-              widthMaxPixels: 10,
-              widthUnits: 'pixels',
-              capRounded: true,
-              jointRounded: true
-            })
-          )
-        }
-        
-        // Animated trails with comet effect - added AFTER static path so they're on top
-        if (dayReplayActive) {
-          // Outer tail - long, faint, wide fade
-          result.push(
-            new TripsLayer({
-              id: 'animated-trips-tail-outer',
-              data: animatedTrips,
-              getPath: d => d.path,
-              getTimestamps: d => d.timestamps,
-              getColor: [100, 50, 180, 30],
-              opacity: 1,
-              widthMinPixels: 12,
-              widthMaxPixels: 18,
-              trailLength: 5000,
-              currentTime: tripsTime,
-              shadowEnabled: false,
-              capRounded: true,
-              jointRounded: true
-            })
-          )
-          
-          // Mid tail - electric blue
-          result.push(
-            new TripsLayer({
-              id: 'animated-trips-tail-mid',
-              data: animatedTrips,
-              getPath: d => d.path,
-              getTimestamps: d => d.timestamps,
-              getColor: [0, 200, 255, 100],
-              opacity: 1,
-              widthMinPixels: 6,
-              widthMaxPixels: 10,
-              trailLength: 3500,
-              currentTime: tripsTime,
-              shadowEnabled: false,
-              capRounded: true,
-              jointRounded: true
-            })
-          )
-          
-          // Inner glow - bright cyan
-          result.push(
-            new TripsLayer({
-              id: 'animated-trips-glow',
-              data: animatedTrips,
-              getPath: d => d.path,
-              getTimestamps: d => d.timestamps,
-              getColor: [100, 255, 255, 200],
-              opacity: 1,
-              widthMinPixels: 3,
-              widthMaxPixels: 5,
-              trailLength: 2500,
-              currentTime: tripsTime,
-              shadowEnabled: false,
-              capRounded: true,
-              jointRounded: true
-            })
-          )
-        }
-        
-        // Core - bright white head (always on top of other trails)
+        // Core - bright trail (always on top of other trails)
         result.push(
           new TripsLayer({
             id: 'animated-trips',
             data: animatedTrips,
             getPath: d => d.path,
             getTimestamps: d => d.timestamps,
-            getColor: dayReplayActive ? [255, 255, 255, 255] : [0, 212, 255, 255],
+            getColor: [131,216,229,230],
             opacity: 1,
-            widthMinPixels: dayReplayActive ? 2 : 4,
-            widthMaxPixels: dayReplayActive ? 3 : 8,
-            trailLength: dayReplayActive ? 1500 : 600,
+            widthMinPixels: 1.5,
+            widthMaxPixels: 3,
+            trailLength: 600,
             currentTime: tripsTime,
             shadowEnabled: false,
             capRounded: true,
@@ -860,63 +656,6 @@ function FlowMap({
           })
         )
         
-        // Start and End markers - added LAST so they're on very top
-        if (dayReplayActive && animatedTrips.length > 0 && animatedTrips[0].path.length > 1) {
-          const fullPath = animatedTrips[0].path
-          const startPoint = fullPath[0]
-          const endPoint = fullPath[fullPath.length - 1]
-          
-          const markerData = [
-            { position: startPoint, type: 'start' },
-            { position: endPoint, type: 'end' }
-          ]
-          
-          // Outer glow for markers
-          result.push(
-            new ScatterplotLayer({
-              id: 'day-replay-markers-glow-outer',
-              data: markerData,
-              getPosition: d => d.position,
-              getFillColor: d => d.type === 'start' 
-                ? [0, 255, 200, 60]   // Cyan glow for start
-                : [255, 100, 200, 60], // Magenta glow for end
-              getRadius: 25,
-              radiusUnits: 'pixels',
-              radiusMinPixels: 20,
-              radiusMaxPixels: 35
-            })
-          )
-          
-          // Middle glow for markers
-          result.push(
-            new ScatterplotLayer({
-              id: 'day-replay-markers-glow-mid',
-              data: markerData,
-              getPosition: d => d.position,
-              getFillColor: d => d.type === 'start' 
-                ? [0, 255, 220, 150]   // Brighter cyan
-                : [255, 150, 220, 150], // Brighter magenta
-              getRadius: 14,
-              radiusUnits: 'pixels',
-              radiusMinPixels: 10,
-              radiusMaxPixels: 18
-            })
-          )
-          
-          // Core of markers - bright white center
-          result.push(
-            new ScatterplotLayer({
-              id: 'day-replay-markers-core',
-              data: markerData,
-              getPosition: d => d.position,
-              getFillColor: [255, 255, 255, 255], // Pure white core
-              getRadius: 6,
-              radiusUnits: 'pixels',
-              radiusMinPixels: 4,
-              radiusMaxPixels: 8
-            })
-          )
-        }
       } else if (staticPaths.length > 0 && visibleLayers.trips) {
         // Static path display
         result.push(
@@ -946,7 +685,8 @@ function FlowMap({
           getTargetPosition: d => d.target,
           getSourceColor: getArcColor,
           getTargetColor: getArcColor,
-          getWidth: d => Math.min(1 + Math.log2(d.count + 1), 5),
+          getWidth: d=>Math.min(.6+Math.log2(d.count+1)*.45,2.2),
+          opacity:.5,
           getHeight: getArcHeight,
           greatCircle: true,
           pickable: true,
@@ -1016,11 +756,11 @@ function FlowMap({
           getPosition: d => d.coordinates,
           getFillColor: d => {
             const color = getVisitColor(d)
-            return [color[0], color[1], color[2], 25]
+            return [color[0],color[1],color[2],12]
           },
           getRadius: d => getVisitRadius(d) * 3,
-          radiusMinPixels: 10,
-          radiusMaxPixels: 60,
+          radiusMinPixels: 3,
+          radiusMaxPixels: 24,
           pickable: false
         })
       )
@@ -1033,8 +773,8 @@ function FlowMap({
           getPosition: d => d.coordinates,
           getFillColor: getVisitColor,
           getRadius: getVisitRadius,
-          radiusMinPixels: 4,
-          radiusMaxPixels: 18,
+          radiusMinPixels: 1.5,
+          radiusMaxPixels: 9,
           pickable: true,
           onClick: handleClick,
           stroked: true,
@@ -1056,6 +796,10 @@ function FlowMap({
     tripsTime,
     animating,
     dayReplayActive,
+    dayModel,
+    dayProgress,
+    dayMode,
+    cinematic,
     countriesGeoJson,
     visitedCountries,
     getVisitColor, 
@@ -1069,7 +813,10 @@ function FlowMap({
     <div className="map-container">
       <DeckGL
         viewState={viewState}
-        onViewStateChange={({ viewState }) => setViewState(viewState)}
+        onViewStateChange={({ viewState, interactionState }) => {
+          if(dayReplayActive&&dayFollow&&(interactionState?.isDragging||interactionState?.isPanning||interactionState?.isZooming||interactionState?.isRotating))onStopFollow?.()
+          setViewState(viewState)
+        }}
         controller={true}
         layers={layers}
         getTooltip={({ object }) => object && {
