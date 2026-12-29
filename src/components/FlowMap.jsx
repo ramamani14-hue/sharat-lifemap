@@ -114,11 +114,11 @@ function FlowMap({
 
   // Filter data by time range
   const timeFilteredVisits = useMemo(() => {
-    if (!visits || !visits.length) return []
+    if (dayReplayActive || !visits || !visits.length) return []
     const rangeStart = minTime + (maxTime - minTime) * timeRange[0]
     const rangeEnd = minTime + (maxTime - minTime) * timeRange[1]
     return visits.filter(v => v.timestamp >= rangeStart && v.timestamp <= rangeEnd)
-  }, [visits, timeRange, minTime, maxTime])
+  }, [visits, timeRange, minTime, maxTime, dayReplayActive])
 
   // Filter actual trips data by time range and format for TripsLayer
   const { trips = [] } = data || {}
@@ -513,6 +513,7 @@ function FlowMap({
 
   // Calculate visited countries with days spent
   const visitedCountries = useMemo(() => {
+    if(dayReplayActive)return {}
     const rangeStart = minTime + (maxTime - minTime) * timeRange[0]
     const rangeEnd = minTime + (maxTime - minTime) * timeRange[1]
     
@@ -543,7 +544,7 @@ function FlowMap({
       result[country] = days.size
     }
     return result
-  }, [visits, timeRange, minTime, maxTime])
+  }, [visits, timeRange, minTime, maxTime, dayReplayActive])
 
   const layers = useMemo(() => {
     const result = []

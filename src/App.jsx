@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, memo } from 'react'
+import { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react'
 import FlowMap, { getWorldViewState } from './components/FlowMap'
 import Controls from './components/Controls'
 import Stats from './components/Stats'
@@ -36,7 +36,7 @@ function App() {
   const [insightsOpen,setInsightsOpen] = useState(false)
   const dayRef = useRef(0)
   const replayTransport = useRef({progress:0,phase:'motion',remainingMs:0})
-  const initialReplayLink = useRef(false)
+  const stopDayFollow=useCallback(()=>setDayFollow(false),[])
   const dayModel = useMemo(()=>dayDate?buildDay(dayDate,data.visits,data.trips):null,[dayDate,data.visits,data.trips])
   const cinematic = useMemo(()=>buildCinematic(dayModel),[dayModel])
   const latestDate = useMemo(()=>data.metadata?.maxTimestamp?latestReplayDate(data.trips,data.metadata.maxTimestamp):'', [data.trips,data.metadata])
@@ -68,12 +68,6 @@ function App() {
     setDayPlaying(false);updateReplayUrl(dayDate,mode)
   }
   const closeDay = () => { setDayPlaying(false);setDayReplayActive(false);setFlyToLocation(getWorldViewState());updateReplayUrl(null) }
-  useEffect(()=>{
-    if(initialReplayLink.current||!data.metadata)return
-    initialReplayLink.current=true
-    const link=parseReplayLink(window.location.search,data.metadata)
-    if(link)openDay(link.date,link.mode)
-  },[data.metadata])
   useEffect(()=>{
     if(!dayReplayActive||!dayModel)return
     setFlyToLocation({...fitReplay(),transitionDuration:reducedMotion()?0:1600})
@@ -191,6 +185,9 @@ function App() {
         ])
         
         setData({ visits, trips, arcs, metadata })
+        // Enter a deep-linked replay in the same render as data loading. Avoid constructing the full lifetime map first.
+        const link=parseReplayLink(window.location.search,metadata)
+        if(link)openDay(link.date,link.mode)
         setLoading(false)
       } catch (err) {
         console.error('Failed to load data:', err)
@@ -282,7 +279,7 @@ function App() {
         cinematic={cinematic}
         dayMode={dayMode}
         dayFollow={dayFollow}
-        onStopFollow={()=>setDayFollow(false)}
+        onStopFollow={stopDayFollow}
       />
       
       {!dayReplayActive && <div className="ui-overlay">

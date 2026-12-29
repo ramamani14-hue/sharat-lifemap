@@ -126,7 +126,7 @@ function DateSearch({ visits, onLocationFound, onDayReplay }) {
                   })
                 }}
               >
-                Closest: {result.closest.toLocaleDateString()}
+                Closest: {result.closest.toLocaleDateString('en-US',{timeZone:'UTC'})}
               </button>
             </>
           )}
