@@ -8,7 +8,7 @@ import DayReplay from './components/DayReplay'
 import TimeDisplay from './components/TimeDisplay'
 import CountryStats from './components/CountryStats'
 import ChatBot from './components/ChatBot'
-import { dayKey, buildDay, dayCamera, buildCinematic, timeAt, progressAt, latestReplayDate } from './components/dayReplayModel'
+import { dayKey, buildDay, dayCamera, buildCinematic, timeAt, progressAt, latestReplayDate, parseReplayLink } from './components/dayReplayModel'
 import './App.css'
 import './Atlas.css'
 
@@ -33,26 +33,39 @@ function App() {
   const [dayFollow,setDayFollow] = useState(true)
   const [insightsOpen,setInsightsOpen] = useState(false)
   const dayRef = useRef(0)
+  const initialReplayLink = useRef(false)
   const dayModel = useMemo(()=>dayDate?buildDay(dayDate,data.visits,data.trips):null,[dayDate,data.visits,data.trips])
   const cinematic = useMemo(()=>buildCinematic(dayModel),[dayModel])
   const latestDate = useMemo(()=>data.metadata?.maxTimestamp?latestReplayDate(data.trips,data.metadata.maxTimestamp):'', [data.trips,data.metadata])
   const reducedMotion = () => typeof window!=='undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
   const seekDay = value => { dayRef.current=Math.max(0,Math.min(1,value));setDayProgress(dayRef.current) }
-  const openDay = key => {
+  const updateReplayUrl = (date,mode) => {
+    const url=new URL(window.location.href)
+    if(date){url.searchParams.set('day',date);url.searchParams.set('mode',mode)}
+    else{url.searchParams.delete('day');url.searchParams.delete('mode')}
+    window.history.replaceState(window.history.state,'',url)
+  }
+  const openDay = (key,requestedMode) => {
     if(!key)return
-    const mode=dayReplayActive?dayMode:'cinematic'
+    const mode=requestedMode||(dayReplayActive?dayMode:'cinematic')
     stopAnimation();seekDay(0);setDayDate(key);setDayMode(mode)
     setDayPlaying(mode==='cinematic'&&!reducedMotion());setDayFollow(mode==='cinematic'&&!reducedMotion())
-    setFlyToLocation(null);setDayReplayActive(true)
+    setFlyToLocation(null);setDayReplayActive(true);updateReplayUrl(key,mode)
   }
   const changeDayMode = mode => {
     if(mode===dayMode||!dayModel)return
     const timestamp=dayMode==='cinematic'?timeAt(cinematic.schedule,dayRef.current):dayModel.start+dayRef.current*86400
     seekDay(mode==='cinematic'?progressAt(cinematic.schedule,timestamp):(timestamp-dayModel.start)/86400)
     setDayMode(mode);setDayFollow(mode==='cinematic'&&!reducedMotion())
-    setDayPlaying(false)
+    setDayPlaying(false);updateReplayUrl(dayDate,mode)
   }
-  const closeDay = () => { setDayPlaying(false);setDayReplayActive(false);setFlyToLocation(getWorldViewState()) }
+  const closeDay = () => { setDayPlaying(false);setDayReplayActive(false);setFlyToLocation(getWorldViewState());updateReplayUrl(null) }
+  useEffect(()=>{
+    if(initialReplayLink.current||!data.metadata)return
+    initialReplayLink.current=true
+    const link=parseReplayLink(window.location.search,data.metadata)
+    if(link)openDay(link.date,link.mode)
+  },[data.metadata])
   useEffect(()=>{
     if(!dayReplayActive||!dayModel)return
     if(dayMode==='chronological'||reducedMotion()||!dayModel.events.length)setFlyToLocation(dayCamera(dayModel)||getWorldViewState())

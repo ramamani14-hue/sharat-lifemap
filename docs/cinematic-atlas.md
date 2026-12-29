@@ -12,3 +12,8 @@ The default replays a day in a 15-second loop at 1x, with autoplay unless reduce
 - 2025-08-07: 2 deduplicated routes, 5 recorded vertices / 18 cinematic vertices, 12.75s motion allocation and 2.25s non-motion allocation out of 15s at 1x; first motion 0.14s after start.
 - 2025-12-24: 0 deduplicated routes, 0 recorded vertices / 0 cinematic vertices, 0s motion allocation and 15s non-motion allocation out of 15s at 1x; first motion not recorded.
 These are schedule/geometry checks using the repository's historical data, not browser screenshots or measured rendering performance. Verify camera movement, manual interaction, pause/resume, mode switch, date navigation and mobile overlay in the actual preview.
+
+## Reproducible preview / automated QA
+Use `/?day=2025-08-31&mode=cinematic` (or `mode=chronological`) to open a specific day. Mode/date navigation updates the URL without adding playback frames to browser history. Return to Lifetime atlas removes these parameters. Historical review dates: 2025-08-31, 2025-10-29, 2025-12-02, 2025-08-07 and 2025-12-24.
+
+The archive test runs the actual replay helpers across every date with source records. The Chromium smoke test loads the built Vite app with a deterministic basemap, checks real UI interactions, clocks, URL state and layout bounds, and fails on uncaught browser exceptions. It does not measure perceived animation quality or verify external map tiles. The Atlas QA workflow installs Playwright only for the CI run and does not upload location screenshots. Manual review of the real Vercel preview, including map tiles and camera motion, is still required before production merge.

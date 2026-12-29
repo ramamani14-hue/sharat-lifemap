@@ -56,7 +56,7 @@ export function buildDay(date,visits=[],trips=[]){
 export function eventAtTime(model,t){
  if(!model)return null;
  // If recordings still overlap after deduplication, prefer an active recorded route, then a visit.
- return [...model.routes].reverse().find(e=>e.timestamp<=t&&e.end>t)||[...model.stops].reverse().find(e=>e.timestamp<=t&&e.end>t)||[...model.events].reverse().find(e=>Math.abs(e.timestamp-t)<1)||null
+ return model.routes.findLast(e=>e.timestamp<=t&&e.end>t)||model.stops.findLast(e=>e.timestamp<=t&&e.end>t)||model.events.findLast(e=>Math.abs(e.timestamp-t)<1)||null
 }
 
 export function currentEvent(model,progress){return model?eventAtTime(model,model.start+Math.min(86399,Math.max(0,progress*86400))):null}
@@ -160,4 +160,11 @@ export function latestReplayDate(trips,maxTimestamp){
   const d=dayKey(b.timestamp);if(d<=max&&d>latest&&dayKey(a.timestamp)===d&&distance(a.coordinates,b.coordinates)>.02)latest=d;
  }}
  return latest||max;
+}
+
+export function parseReplayLink(search,metadata){
+ if(!metadata||!Number.isFinite(metadata.minTimestamp)||!Number.isFinite(metadata.maxTimestamp))return null;
+ const params=new URLSearchParams(search),date=params.get('day');
+ if(!date||!dayBounds(date)||date<dayKey(metadata.minTimestamp)||date>dayKey(metadata.maxTimestamp))return null;
+ return {date,mode:params.get('mode')==='chronological'?'chronological':'cinematic'};
 }
